@@ -41,6 +41,55 @@ const singleReferenceEndpoint = `${process.env.NEXT_PUBLIC_APP_URL}/api/retrieve
 const projectReferenceEndpoint = `${process.env.NEXT_PUBLIC_APP_URL}/api/retrieve-reference-embeddings`;
 const realtimeEndpoint = `${process.env.NEXT_PUBLIC_APP_URL}/api/search-web`;
 
+function getCitationLabel(metadata: any) {
+    const citation = metadata?.citation || {};
+    if (metadata?.citation_key) {
+        return metadata.citation_key;
+    }
+
+    const authors = citation.authors || [];
+    const firstAuthor = Array.isArray(authors) && authors.length > 0
+        ? String(typeof authors[0] === 'string' ? authors[0] : authors[0]?.name || '').split(' ').pop()
+        : 'Source';
+    const year = citation.year || 'n.d.';
+
+    return `${firstAuthor}${year}`;
+}
+
+function normalizeRetrievedDocuments(payload: any) {
+    if (Array.isArray(payload)) {
+        return payload;
+    }
+    if (Array.isArray(payload?.rows)) {
+        return payload.rows;
+    }
+    if (Array.isArray(payload?.documents)) {
+        return payload.documents;
+    }
+    return [];
+}
+
+function formatScientificReferenceContext(payload: any) {
+    const documents = normalizeRetrievedDocuments(payload);
+
+    if (!Array.isArray(documents) || documents.length === 0) {
+        return 'No matching project references were found.';
+    }
+
+    return documents
+        .slice(0, 8)
+        .map((document, index) => {
+            const metadata = document?.metadata || {};
+            const citation = metadata?.citation || {};
+            const title = citation.title || metadata.title || 'Untitled source';
+            const locator = metadata.citation_locator || metadata.scientific_section || metadata.page_number || 'source';
+            const section = metadata.scientific_section ? ` (${metadata.scientific_section})` : '';
+
+            return `[${index + 1}] ${getCitationLabel(metadata)}, ${locator}${section}: ${title}\n${document.content || ''}`;
+        })
+        .join('\n\n');
+}
+
 export async function POST(req: Request) {
     try {
         const {
@@ -88,9 +137,10 @@ export async function POST(req: Request) {
             }
 
             const injectedDoc = await res.json();
+            const scientificContext = formatScientificReferenceContext(injectedDoc);
             messages.push({
                 role: 'user',
-                content: `${prompt}\n Document: ${injectedDoc}`,
+                content: `${prompt}\n\nUse the following retrieved scientific context. Cite answers with the bracketed source numbers and prefer claims that are backed by source metadata.\n\n${scientificContext}`,
             });
         }
 

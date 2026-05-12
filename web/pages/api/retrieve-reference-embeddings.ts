@@ -41,12 +41,18 @@ export default async function handler(
 			const embedding = await createEmbedding(input);
 			const documents = await db.query(
 				`
+				WITH scored_documents AS (
+					SELECT
+						*,
+						ts_rank_cd(to_tsvector('english', content), plainto_tsquery('english', $1)) AS lexical_rank,
+						embedding <-> vector($3) AS vector_distance
+					FROM document_embeddings
+					WHERE upload_id = ANY($2::uuid[])
+				)
 				SELECT *
-				FROM document_embeddings
-				WHERE to_tsvector('english', content) @@ plainto_tsquery('english', $1)  -- Full text search
-				AND upload_id = ANY($2::uuid[])  -- Filter by upload_id
-				ORDER BY embedding <-> vector($3)  -- Semantic search
-				LIMIT 5
+				FROM scored_documents
+				ORDER BY vector_distance - (CASE WHEN lexical_rank > 0 THEN 0.15 ELSE 0 END)
+				LIMIT 8
 				`,
 				[prompt, projectReferencesIds, toSql(embedding)],
 			);

@@ -18,6 +18,7 @@ from fastapi.security.api_key import APIKeyHeader
 from langchain.prompts import PromptTemplate
 from fastapi.responses import StreamingResponse, PlainTextResponse, JSONResponse
 from litellm import completion, embedding
+from app.scientific_rag import build_scientific_chunks
 
 # Environment variables
 EMBEDDINGS_DATABASE_HOST = os.environ.get("EMBEDDINGS_DATABASE_HOST", "default_host")
@@ -137,32 +138,13 @@ def getCitation(docs):
 
 
 def process_docs(docs, citation, max_length=1000):
-    if len(docs) == 0:
-        return docs
-    if len(docs) == 1:
-        docs[0].metadata["citation"] = citation
-        return docs
-    merged_documents = []
-    current_merged_doc = docs[0]
-
-    # Iterate through the documents
-    for doc in docs[1:]:
-        page_content = doc.page_content
-
-        # Check if merging the current document with the existing merged document exceeds the specified max_length
-        if len(current_merged_doc.page_content) + len(page_content) > max_length or doc.metadata["page_number"] != current_merged_doc.metadata["page_number"]:
-            # If it exceeds, add the current merged document to the list and start a new one
-            current_merged_doc.metadata["citation"] = citation
-            merged_documents.append(current_merged_doc)
-            current_merged_doc = doc
-        else:
-            current_merged_doc.page_content = current_merged_doc.page_content + " " + page_content
-
-    current_merged_doc.metadata["citation"] = citation
-    # Append the last merged document to the list
-    merged_documents.append(current_merged_doc)
-
-    return merged_documents
+    return build_scientific_chunks(
+        docs,
+        citation,
+        max_chars=max_length,
+        overlap=160,
+        source_type="upload",
+    )
 
 
 def getLangchainDocsFromFile(file_location, filename):
@@ -175,18 +157,29 @@ def getLangchainDocsFromFile(file_location, filename):
                                     strategy="fast")
 
     text_splitter = RecursiveCharacterTextSplitter(
-        chunk_size=2000,
-        chunk_overlap=100,
+        chunk_size=4000,
+        chunk_overlap=0,
         length_function=len,
         add_start_index=True,
-        separators=["\n\n", "\n", " ", ""]
+        separators=[
+            "\nAbstract\n",
+            "\nIntroduction\n",
+            "\nMethods\n",
+            "\nResults\n",
+            "\nDiscussion\n",
+            "\nConclusion\n",
+            "\n\n",
+            "\n",
+            " ",
+            "",
+        ],
     )
 
     docs = loader.load_and_split(text_splitter)
     citation = getCitation(docs)
     # add citation to supabase
 
-    docs = process_docs(docs, citation)
+    docs = process_docs(docs, citation, max_length=2000)
     os.remove(filename)
     return docs
 
@@ -252,12 +245,7 @@ async def create_item(req: UploadDocumentRequest):
             print(f"Identifier found: {identifier}")
             await fetch_citation(identifier, uploadID)
 
-        text_splitter = RecursiveCharacterTextSplitter(
-            chunk_size=2000, chunk_overlap=20, length_function=len,
-            separators=["\n\n", "\n", " ", ""]
-        )
-
-        texts = text_splitter.split_documents(docs)
+        texts = docs
         print(f"Texts split into {len(texts)} parts")
 
         embeddingFutures = concurrentParrallelGetEmbeddingsForDocument(texts)
